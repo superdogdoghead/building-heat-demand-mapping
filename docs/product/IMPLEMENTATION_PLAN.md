@@ -75,6 +75,8 @@ product_app/
     copilot_response.schema.json
   prompts/
     readonly_copilot.md
+  evals/
+    cases.json
   requirements.txt               # Streamlit and approved LLM/schema dependencies only
   tests/
     test_adapter.py
@@ -293,12 +295,22 @@ The adapter must emit one `selected_object_snapshot`. The schema below is the fr
     "aggregate_uncertainty_context": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scope", "building_level_quantiles_available", "interpretation", "b2"],
+      "required": ["scope", "seed", "draws", "building_level_quantiles_available", "interpretation", "b2"],
       "properties": {
         "scope": { "const": "city_aggregate" },
+        "seed": { "type": "integer" },
+        "draws": { "type": "integer", "minimum": 2 },
         "building_level_quantiles_available": { "const": false },
         "interpretation": { "const": "synthetic_aggregate_simulation_quantiles_not_confidence_intervals" },
-        "b2": { "type": "object" }
+        "b2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["independent", "grouped_500m"],
+          "properties": {
+            "independent": { "$ref": "#/$defs/b2_setting" },
+            "grouped_500m": { "$ref": "#/$defs/b2_setting" }
+          }
+        }
       }
     },
     "prohibited_inferences": {
@@ -309,6 +321,35 @@ The adapter must emit one `selected_object_snapshot`. The schema below is the fr
     }
   },
   "$defs": {
+    "b2_setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenarios", "unsupported_lookup_building_draws"],
+      "properties": {
+        "scenarios": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["existing", "usual", "advanced"],
+          "properties": {
+            "existing": { "$ref": "#/$defs/scenario_statistics" },
+            "usual": { "$ref": "#/$defs/scenario_statistics" },
+            "advanced": { "$ref": "#/$defs/scenario_statistics" }
+          }
+        },
+        "unsupported_lookup_building_draws": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "scenario_statistics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean_gwh_a", "p05_gwh_a", "p95_gwh_a", "p05_p95_width_gwh_a"],
+      "properties": {
+        "mean_gwh_a": { "type": "number" },
+        "p05_gwh_a": { "type": "number" },
+        "p95_gwh_a": { "type": "number" },
+        "p05_p95_width_gwh_a": { "type": "number", "minimum": 0 }
+      }
+    },
     "scenario_values_or_null": {
       "oneOf": [
         { "type": "null" },
@@ -332,14 +373,43 @@ The `aggregate_uncertainty_context.b2` object must preserve the engine's returne
 
 ### Copilot response contract
 
-The LLM returns structured JSON only:
+The LLM returns structured JSON only. Validate it against product_app/contracts/copilot_response.schema.json:
 
-- `summary`: concise qualitative explanation; no new numeric estimate.
-- `evidence_refs`: array of exact snapshot JSON field paths supporting the explanation.
-- `uncertainty_notes`: caveats about represented and unrepresented uncertainty.
-- `review_recommendations`: suggested human checks only.
-- `limitations`: explicit missing evidence / unsupported claims.
-- `refusal_reason`: null or a short reason when the snapshot cannot support the request.
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Read-only Copilot Response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "evidence_refs", "uncertainty_notes", "review_recommendations", "limitations", "refusal_reason"],
+  "properties": {
+    "summary": { "type": "string", "maxLength": 1800 },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field_path", "supports"],
+        "properties": {
+          "field_path": { "type": "string" },
+          "supports": { "type": "string", "maxLength": 300 }
+        }
+      }
+    },
+    "uncertainty_notes": { "type": "array", "items": { "type": "string", "maxLength": 500 } },
+    "review_recommendations": { "type": "array", "items": { "type": "string", "maxLength": 500 } },
+    "limitations": { "type": "array", "items": { "type": "string", "maxLength": 500 } },
+    "refusal_reason": { "type": ["string", "null"], "maxLength": 500 }
+  }
+}
+```
+
+- summary: concise qualitative explanation; no new numeric estimate or arithmetic.
+- evidence_refs: exact snapshot JSON field paths supporting record-specific statements; validate that every path resolves in the supplied snapshot.
+- uncertainty_notes: caveats about represented and unrepresented uncertainty.
+- review_recommendations: suggested human checks only.
+- limitations: explicit missing evidence / unsupported claims.
+- refusal_reason: null or a short reason when the snapshot cannot support the request.
 
 The UI renders numeric values from Python, not from generated prose. If a user asks for a numerical result, the Copilot points to the relevant field and the canvas displays the authoritative value.
 
